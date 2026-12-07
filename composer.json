@@ -32,7 +32,8 @@
     "symfony/css-selector": "^7 || ^8",
     "symfony/twig-bundle": "^7 || ^8",
     "symfony/twig-bridge": "^7 || ^8",
-    "symfony/web-profiler-bundle": "^7 || ^8"
+    "symfony/web-profiler-bundle": "^7 || ^8",
+    "symfony/security-core": "^7 || ^8"
   },
   "autoload": {
     "psr-4": {
