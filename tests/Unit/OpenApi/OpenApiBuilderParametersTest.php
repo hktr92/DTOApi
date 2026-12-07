@@ -12,6 +12,7 @@ use LiquidRazor\DtoApiBundle\Tests\Fixtures\ListThingsController;
 use LiquidRazor\DtoApiBundle\Tests\Fixtures\MergeThingsQueryController;
 use LiquidRazor\DtoApiBundle\Tests\Fixtures\SearchThingsController;
 use LiquidRazor\DtoApiBundle\Tests\Fixtures\ThingVersionController;
+use LiquidRazor\DtoApiBundle\Tests\Fixtures\UpdateThingController;
 use LiquidRazor\DtoApiBundle\Tests\Fixtures\ViewThingController;
 use PHPUnit\Framework\Attributes\CoversClass;
 use PHPUnit\Framework\TestCase;
@@ -73,6 +74,16 @@ final class OpenApiBuilderParametersTest extends TestCase
             [],
             ['GET'],
         ));
+        $collection->add('update', new Route(
+            '/things',
+            ['_controller' => UpdateThingController::class],
+            [],
+            [],
+            '',
+            [],
+            ['PUT'],
+        ));
+
         $router = $this->createStub(RouterInterface::class);
         $router->method('getRouteCollection')->willReturn($collection);
 
@@ -231,5 +242,20 @@ final class OpenApiBuilderParametersTest extends TestCase
         self::assertSame('id', $parameters[0]['name']);
         self::assertSame('path', $parameters[0]['in']);
         self::assertTrue($parameters[0]['required']);
+    }
+
+    public function testSerializedNameRenamesBodySchemaProperties(): void
+    {
+        $doc = $this->buildDocument();
+        $properties = $doc['components']['schemas']['UpdateThingRequest']['properties'];
+
+        // #[SerializedName] applies where #[DtoApiProperty] sets no name.
+        self::assertArrayHasKey('display_name', $properties);
+        self::assertArrayNotHasKey('name', $properties);
+
+        // #[DtoApiProperty(serializedName:)] still wins over #[SerializedName].
+        self::assertArrayHasKey('external_id', $properties);
+        self::assertArrayNotHasKey('internal_id', $properties);
+        self::assertArrayNotHasKey('id', $properties);
     }
 }

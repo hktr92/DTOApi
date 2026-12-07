@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace LiquidRazor\DtoApiBundle\OpenApi\Schema;
 
 use LiquidRazor\DtoApiBundle\Lib\Attributes\DtoApiProperty;
+use Symfony\Component\Serializer\Attribute\SerializedName;
 use ReflectionClass;
 use ReflectionException;
 use ReflectionProperty;
@@ -43,7 +44,12 @@ final class DtoSchemaFactory
             $meta = $this->attr($rp, DtoApiProperty::class);
             if (!$meta) { continue; }
 
-            $wire = $meta->serializedName ?: ($meta->name ?: $rp->getName());
+            // Wire name precedence: DtoApiProperty(serializedName), then
+            // Symfony's #[SerializedName], then DtoApiProperty(name), then
+            // the PHP property name.
+            $wire = $meta->serializedName
+                ?: ($this->attr($rp, SerializedName::class)?->serializedName)
+                ?: ($meta->name ?: $rp->getName());
             $schema = $this->propertySchema($rp, $meta);
             $propsSchema[$wire] = $schema;
 
@@ -170,7 +176,15 @@ final class DtoSchemaFactory
     private function attr(Reflector $r, string $attr): ?object
     {
         $a = $r->getAttributes($attr);
-        return $a ? $a[0]->newInstance() : null;
+        if (!$a) {
+            return null;
+        }
+        try {
+            return $a[0]->newInstance();
+        } catch (\Throwable) {
+            // An attribute that fails to instantiate documents nothing.
+            return null;
+        }
     }
 
     private function refFor(string $class): string
