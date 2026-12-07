@@ -7,17 +7,12 @@ namespace LiquidRazor\DtoApiBundle\OpenApi;
 use JsonException;
 use LiquidRazor\DtoApiBundle\Lib\Attributes\{DtoApi, DtoApiOperation, DtoApiRequest, DtoApiResponse};
 use LiquidRazor\DtoApiBundle\Lib\Response\ResponseMappingResolver;
-use LiquidRazor\DtoApiBundle\OpenApi\Schema\{DtoSchemaFactory, DtoSchemaRegistry};
-use BackedEnum;
+use LiquidRazor\DtoApiBundle\OpenApi\Schema\{DtoSchemaFactory, DtoSchemaRegistry, QueryParameterFactory};
 use ReflectionAttribute;
 use ReflectionClass;
-use ReflectionEnum;
 use ReflectionException;
 use ReflectionMethod;
-use ReflectionNamedType;
-use ReflectionParameter;
 use Symfony\Component\HttpFoundation\Response;
-use Symfony\Component\HttpKernel\Attribute\MapQueryString;
 use Symfony\Component\Routing\Route;
 use Symfony\Component\Routing\RouterInterface;
 
@@ -33,6 +28,7 @@ final readonly class OpenApiBuilder
         private ResponseMappingResolver $responseMappingResolver,
         private string                  $title = 'API',
         private string                  $version = '0.1.0',
+        private QueryParameterFactory   $queryParameters = new QueryParameterFactory(),
     )
     {
     }
@@ -222,7 +218,8 @@ final readonly class OpenApiBuilder
 
     /**
      * Build the OpenAPI `parameters` list for an operation: one entry per path
-     * `{placeholder}`, plus the query string DTO bound via #[MapQueryString].
+     * `{placeholder}`, plus the query inputs bound via #[MapQueryString] and
+     * #[MapQueryParameter].
      *
      * Path params come first; query params follow. Path placeholders win on a
      * name clash (a query DTO property never shadows a path segment).
@@ -238,7 +235,7 @@ final readonly class OpenApiBuilder
             $seen[$parameter['name']] = true;
         }
 
-        foreach ($this->queryParameters($rm) as $parameter) {
+        foreach ($this->queryParameters->forMethod($rm) as $parameter) {
             if (isset($seen[$parameter['name']])) {
                 continue;
             }
@@ -278,124 +275,6 @@ final readonly class OpenApiBuilder
         }
 
         return $parameters;
-    }
-
-    /**
-     * Reflect the #[MapQueryString] DTO bound to the controller method into
-     * `{name, in: query, required, schema}` entries — one per constructor
-     * promoted property. Returns `[]` when the method binds no query DTO.
-     *
-     * @return list<array<string, mixed>>
-     */
-    private function queryParameters(ReflectionMethod $rm): array
-    {
-        foreach ($rm->getParameters() as $parameter) {
-            if ($parameter->getAttributes(MapQueryString::class) === []) {
-                continue;
-            }
-
-            $type = $parameter->getType();
-            if (!$type instanceof ReflectionNamedType || $type->isBuiltin()) {
-                return [];
-            }
-
-            $dto = $type->getName();
-            if (!class_exists($dto)) {
-                return [];
-            }
-
-            return $this->queryParametersForDto($dto);
-        }
-
-        return [];
-    }
-
-    /**
-     * @param class-string $dto
-     *
-     * @return list<array<string, mixed>>
-     * @throws ReflectionException
-     */
-    private function queryParametersForDto(string $dto): array
-    {
-        $constructor = (new ReflectionClass($dto))->getConstructor();
-        if ($constructor === null) {
-            return [];
-        }
-
-        $parameters = [];
-        foreach ($constructor->getParameters() as $parameter) {
-            $type = $parameter->getType();
-            if (!$type instanceof ReflectionNamedType) {
-                continue;
-            }
-
-            // Required only when the value is neither nullable nor defaulted.
-            $required = !$type->allowsNull() && !$parameter->isDefaultValueAvailable();
-
-            $parameters[] = [
-                'name' => $parameter->getName(),
-                'in' => 'query',
-                'required' => $required,
-                'schema' => $this->queryParameterSchema($type, $parameter),
-            ];
-        }
-
-        return $parameters;
-    }
-
-    /**
-     * @return array<string, mixed>
-     * @throws ReflectionException
-     */
-    private function queryParameterSchema(ReflectionNamedType $type, ReflectionParameter $parameter): array
-    {
-        $name = $type->getName();
-
-        $schema = match (true) {
-            $name === 'int' => ['type' => 'integer'],
-            $name === 'float' => ['type' => 'number'],
-            $name === 'bool' => ['type' => 'boolean'],
-            $name === 'array' => ['type' => 'array', 'items' => ['type' => 'string']],
-            enum_exists($name) => $this->enumSchema($name),
-            default => ['type' => 'string'],
-        };
-
-        if ($parameter->isDefaultValueAvailable()) {
-            $default = $parameter->getDefaultValue();
-            if ($default instanceof BackedEnum) {
-                $schema['default'] = $default->value;
-            } elseif ($default !== null && !is_array($default)) {
-                $schema['default'] = $default;
-            }
-        }
-
-        return $schema;
-    }
-
-    /**
-     * @param class-string $enum
-     *
-     * @return array<string, mixed>
-     * @throws ReflectionException
-     */
-    private function enumSchema(string $enum): array
-    {
-        $reflection = new ReflectionEnum($enum);
-        $backingType = $reflection->getBackingType();
-        $type = ($backingType instanceof ReflectionNamedType && $backingType->getName() === 'int')
-            ? 'integer'
-            : 'string';
-
-        $values = [];
-        foreach ($reflection->getCases() as $case) {
-            $instance = $case->getValue();
-            if ($instance instanceof BackedEnum) {
-                $values[] = $instance->value;
-            }
-        }
-
-        return ['type' => $type, 'enum' => $values];
     }
 
     /**
