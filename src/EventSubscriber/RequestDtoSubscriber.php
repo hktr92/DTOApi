@@ -13,13 +13,14 @@ use ReflectionAttribute;
 use ReflectionClass;
 use ReflectionException;
 use Symfony\Component\EventDispatcher\EventSubscriberInterface;
-use Symfony\Component\HttpFoundation\JsonResponse;
 use Symfony\Component\HttpFoundation\Request;
-use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpKernel\Event\ControllerEvent;
+use Symfony\Component\HttpKernel\Exception\BadRequestHttpException;
+use Symfony\Component\HttpKernel\Exception\UnprocessableEntityHttpException;
 use Symfony\Component\HttpKernel\KernelEvents;
 use Symfony\Component\Serializer\SerializerInterface;
-use Symfony\Component\Validator\ConstraintViolation;
+use Symfony\Component\Validator\ConstraintViolationList;
+use Symfony\Component\Validator\Exception\ValidationFailedException;
 use Symfony\Component\Validator\Validator\ValidatorInterface;
 use Throwable;
 
@@ -115,19 +116,19 @@ readonly class RequestDtoSubscriber implements EventSubscriberInterface
         if (is_string($op->request) && class_exists($op->request)) {
             $this->hydrateRequestDto($req, $op->request);
         }
-        if($req->attributes->get('_dtoapi.request_invalid')) {
-            $req->attributes->set('_dtoapi.response_selected', $this->selectResponseMapping($resolvedResponses, 422));
-            $event->setController(fn() => new JsonResponse(
-                $this->buildValidationErrorPayload($req->attributes->get('_dtoapi.request_violations')),
-                422
+        // Both failures bubble to ExceptionSubscriber, which renders the single
+        // RFC 9457 problem shape; the profiler keeps its request_* attributes.
+        if ($req->attributes->get('_dtoapi.request_invalid')) {
+            throw new UnprocessableEntityHttpException('', new ValidationFailedException(
+                $req->attributes->get('_dtoapi.request_dto'),
+                $req->attributes->get('_dtoapi.request_violations') ?? new ConstraintViolationList(),
             ));
         }
-        if($req->attributes->get('_dtoapi.request_error')) {
-            $req->attributes->set('_dtoapi.response_selected', $this->selectResponseMapping($resolvedResponses, 400));
-            $event->setController(fn() => new JsonResponse(
-                $this->buildRequestErrorPayload($req->attributes->get('_dtoapi.request_error')['message']),
-                400
-            ));
+        if ($req->attributes->get('_dtoapi.request_error')) {
+            throw new BadRequestHttpException(
+                'Malformed request body.',
+                $req->attributes->get('_dtoapi.request_error')['exception'] ?? null,
+            );
         }
     }
 
@@ -155,7 +156,7 @@ readonly class RequestDtoSubscriber implements EventSubscriberInterface
 
             if (count($validationErrors) > 0) {
                 $req->attributes->set('_dtoapi.request_invalid', true);
-                $req->attributes->set('_dtoapi.request_violations', iterator_to_array($validationErrors));
+                $req->attributes->set('_dtoapi.request_violations', $validationErrors);
 
             }
             $req->attributes->set('_dtoapi.request_dto', $dto);
@@ -163,6 +164,7 @@ readonly class RequestDtoSubscriber implements EventSubscriberInterface
             $req->attributes->set('_dtoapi.request_error', [
                 'class' => $e::class,
                 'message' => $e->getMessage(),
+                'exception' => $e,
             ]);
         }
     }
@@ -212,52 +214,4 @@ readonly class RequestDtoSubscriber implements EventSubscriberInterface
         };
     }
 
-    private function buildValidationErrorPayload(iterable $validationErrors): array
-    {
-        return [
-            'type' => 'Validation error',
-            'title' => 'Invalid request body.',
-            'status' => 422,
-            'violations' => array_map(
-                fn(ConstraintViolation $validationError) => [
-                    'property' => $validationError->getPropertyPath(),
-                    'message' => $validationError->getMessage()
-                ],
-                iterator_to_array($validationErrors)
-            ),
-        ];
-    }
-
-    private function buildRequestErrorPayload(?string $message): array
-    {
-        return [
-            'type' => 'about:blank',
-            'title' => 'Malformed request body.',
-            'status' => 400,
-            'detail' => $message ?? 'Unknown error',
-        ];
-    }
-
-    private function selectResponseMapping(array $responses, int $status): array
-    {
-        foreach ($responses as $response) {
-            if (($response['status'] ?? null) === $status) {
-                return [
-                    'status' => $response['status'],
-                    'contentType' => $response['contentType'] ?? 'application/json',
-                    'stream' => false,
-                    'class' => null,
-                    'source' => 'controller',
-                ];
-            }
-        }
-
-        return [
-            'status' => $status,
-            'contentType' => 'application/json',
-            'stream' => false,
-            'class' => null,
-            'source' => 'controller',
-        ];
-    }
 }
