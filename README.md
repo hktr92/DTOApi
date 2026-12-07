@@ -171,14 +171,15 @@ Every query-string input of a `#[DtoApiOperation]` is documented in the OpenAPI
 document — one `parameters` entry per input:
 
 - `#[MapQueryString] MyQueryDto $q` — one parameter per constructor parameter of
-  the DTO. Several `#[MapQueryString]` arguments merge; on a name clash the
-  later argument wins.
+  the DTO that has a class property of the same name, promoted or declared;
+  constructor-only arguments are not documented. Several `#[MapQueryString]`
+  arguments merge; on a name clash the later argument wins.
 - `#[MapQueryParameter] int $page = 1` — one parameter for the scalar argument.
   The attribute's `name:` overrides the argument name
   (`#[MapQueryParameter(name: 'q')] ?string $search` → parameter `q`).
 
 Wire-name precedence (the name the serializer accepts): `#[SerializedName]` on
-the promoted property or the constructor parameter, then
+the backing property or the constructor parameter, then
 `#[DtoApiProperty(serializedName:)]`, then `#[DtoApiProperty(name:)]`, then the
 PHP name. A query parameter that collides with a `{path}` placeholder is
 dropped in favour of the path parameter.

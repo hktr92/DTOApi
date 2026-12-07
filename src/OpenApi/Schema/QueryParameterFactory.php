@@ -103,13 +103,20 @@ final class QueryParameterFactory
             return [];
         }
 
-        $constructor = (new ReflectionClass($dto))->getConstructor();
+        $class = new ReflectionClass($dto);
+        $constructor = $class->getConstructor();
         if ($constructor === null) {
             return [];
         }
 
         $parameters = [];
         foreach ($constructor->getParameters() as $parameter) {
+            // Only property-backed parameters are documented: a constructor
+            // argument with no same-named property is a constructor-only
+            // input (deprecated alias, derived value), not a query parameter.
+            if (!$class->hasProperty($parameter->getName())) {
+                continue;
+            }
             $entry = $this->forParameter($parameter);
             if ($entry !== null) {
                 $parameters[] = $entry;
@@ -130,7 +137,7 @@ final class QueryParameterFactory
             return null;
         }
 
-        $property = $this->promotedProperty($parameter);
+        $property = $this->backingProperty($parameter);
         $meta = $this->dtoApiProperty($parameter, $property);
 
         $out = [
@@ -152,13 +159,17 @@ final class QueryParameterFactory
     }
 
     /**
-     * The ReflectionProperty a promoted constructor parameter promotes, so
+     * The ReflectionProperty backing a constructor parameter — promoted or
+     * declared on the class and assigned in the constructor — so
      * property-targeted attributes (#[SerializedName], #[DtoApiProperty],
-     * Symfony constraints) stay reachable; null otherwise.
+     * Symfony constraints) stay reachable. null for everything else, which
+     * includes #[MapQueryParameter] scalars: their declaring function is a
+     * controller method, not a constructor, so they have no backing property.
      */
-    private function promotedProperty(ReflectionParameter $parameter): ?ReflectionProperty
+    private function backingProperty(ReflectionParameter $parameter): ?ReflectionProperty
     {
-        if (!$parameter->isPromoted()) {
+        $function = $parameter->getDeclaringFunction();
+        if (!$function instanceof ReflectionMethod || !$function->isConstructor()) {
             return null;
         }
 
@@ -169,7 +180,7 @@ final class QueryParameterFactory
     }
 
     /**
-     * Wire name precedence: #[SerializedName] on the promoted property or the
+     * Wire name precedence: #[SerializedName] on the backing property or the
      * constructor parameter, then #[DtoApiProperty(serializedName:)], then
      * #[DtoApiProperty(name:)], then the PHP name.
      */
