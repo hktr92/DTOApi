@@ -68,6 +68,7 @@ liquidrazor_dto_api:
   normalizer_priority: 10
   strict_types: true
   openapi_version: '3.1.0'   # or '3.0.3' for Redoc OSS compatibility
+  operation_id: route_name    # or method_path — see "Query parameters and wire names"
   default_responses:
     422:
         class: LiquidRazor\DtoApiBundle\Response\ValidationErrorResponse
@@ -164,7 +165,59 @@ final class UserController
 }
 ```
 
-### 4. Error Handling
+### 4. Query parameters and wire names
+
+Every query-string input of a `#[DtoApiOperation]` is documented in the OpenAPI
+document — one `parameters` entry per input:
+
+- `#[MapQueryString] MyQueryDto $q` — one parameter per constructor parameter of
+  the DTO. Several `#[MapQueryString]` arguments merge; on a name clash the
+  later argument wins.
+- `#[MapQueryParameter] int $page = 1` — one parameter for the scalar argument.
+  The attribute's `name:` overrides the argument name
+  (`#[MapQueryParameter(name: 'q')] ?string $search` → parameter `q`).
+
+Wire-name precedence (the name the serializer accepts): `#[SerializedName]` on
+the promoted property or the constructor parameter, then
+`#[DtoApiProperty(serializedName:)]`, then `#[DtoApiProperty(name:)]`, then the
+PHP name. A query parameter that collides with a `{path}` placeholder is
+dropped in favour of the path parameter.
+
+Types map to JSON Schema (`int` → `integer`, `float` → `number`, `bool` →
+`boolean`, `array` → `array` with `items`, backed enums → backing type with
+`enum`); nullable types use the OpenAPI 3.1 union form `type: [<type>, "null"]`.
+Defaults, `#[DtoApiProperty(required:)]`, `itemsType`, `description` and
+`example` are honoured. Symfony validator attributes on the property and the
+constructor parameter become schema keywords, combined to the tightest bound
+when several apply:
+
+| Constraint | Schema keyword |
+|---|---|
+| `Length(min, max)` | `minLength`, `maxLength` |
+| `Range(min, max)`, `GreaterThanOrEqual`, `LessThanOrEqual` | `minimum`, `maximum` |
+| `Positive` / `PositiveOrZero` | `minimum: 1` / `minimum: 0` |
+| `GreaterThan` / `LessThan` | `exclusiveMinimum` / `exclusiveMaximum` (3.1 numeric form) |
+| `Count(min, max)` | `minItems`, `maxItems` |
+| `Choice(choices: [...])` | `enum` (unless a backed enum already supplied one) |
+
+Bounds that are not plain numbers (property paths, expressions) and attributes
+that fail to instantiate are skipped.
+
+`#[SerializedName]` also applies to request and response bodies: the schema
+property name uses `#[DtoApiProperty(serializedName:)]`, then
+`#[SerializedName]`, then `#[DtoApiProperty(name:)]`, then the PHP name.
+
+#### operationId style
+
+`liquidrazor_dto_api.operation_id` chooses how operationIds are generated:
+
+- `route_name` (default): the Symfony route name, plus a `_{method}` suffix on
+  multi-method routes.
+- `method_path`: `{method}_{path}` — `GET /api/incidents/{id}/actions` →
+  `get_api_incidents_id_actions`. Matches `^[a-zA-Z0-9_-]+$`, so operations are
+  usable as LLM tool names. Unique by construction.
+
+### 5. Error Handling
 
 Every exception thrown on a `#[DtoApi]` route is rendered as an RFC 9457 problem
 (`application/problem+json`) by the bundle's `ExceptionSubscriber`:
@@ -193,9 +246,9 @@ Every exception thrown on a `#[DtoApi]` route is rendered as an RFC 9457 problem
 - With `kernel.debug` on, `class` and `trace` are added and `detail` carries the
   real exception message; production never exposes it for 5xx.
 
-### 5. Streaming
+### 6. Streaming
 
-#### 5.1  NDJSON
+#### 6.1  NDJSON
 ```php
 #[DtoApiOperation(summary: 'NDJSON counter')]
 #[DtoApiResponse(status: 200, stream: true, contentType: 'application/x-ndjson')]
@@ -208,7 +261,7 @@ public function streamNdjson(): iterable
     }
 }
 ```
-#### 5.2  SSE
+#### 6.2  SSE
 ```php
 use LiquidRazor\DtoApiBundle\Lib\Streaming\SseEvent;
 
@@ -224,7 +277,7 @@ public function sseClock(): iterable
 }
 ```
 
-### 6. Profiler
+### 7. Profiler
 
 Symfony Profiler panel shows:
 
