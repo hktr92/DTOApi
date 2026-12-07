@@ -84,7 +84,8 @@ return static function (ContainerConfigurator $config): void {
 
     $services->set(OpenApiBuilder::class)
         ->arg('$title', 'LiquidRazor DTO API')
-        ->arg('$version', '0.1.0');
+        ->arg('$version', '0.1.0')
+        ->arg('$operationIdStyle', '%liquidrazor_dto_api.operation_id%');
 
     $services->set(OpenApiController::class)
         ->tag('controller.service_arguments')

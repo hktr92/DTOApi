@@ -24,7 +24,7 @@ final class OpenApiBuilderOperationIdTest extends TestCase
      *
      * @return array<string, mixed>
      */
-    private function buildDocument(array $routes): array
+    private function buildDocument(array $routes, string $operationIdStyle = 'route_name'): array
     {
         $collection = new RouteCollection();
         foreach ($routes as $name => [$path, $controller, $methods]) {
@@ -40,6 +40,7 @@ final class OpenApiBuilderOperationIdTest extends TestCase
             $factory,
             new DtoSchemaRegistry($factory),
             new ResponseMappingResolver([]),
+            operationIdStyle: $operationIdStyle,
         );
 
         // Normalise the mixed array/stdClass graph to plain arrays for assertions.
@@ -86,5 +87,30 @@ final class OpenApiBuilderOperationIdTest extends TestCase
 
         self::assertSame('things.upsert_get', $doc['paths']['/things']['get']['operationId']);
         self::assertSame('things.upsert_post', $doc['paths']['/things']['post']['operationId']);
+    }
+
+    public function testMethodPathStyleBuildsToolSafeOperationIds(): void
+    {
+        $doc = $this->buildDocument([
+            'api.things.view' => ['/things/{id}', ViewThingController::class, ['GET']],
+            'api.things.list' => ['/things', ListThingsController::class, ['GET']],
+        ], 'method_path');
+
+        self::assertSame('get_things_id', $doc['paths']['/things/{id}']['get']['operationId']);
+        self::assertSame('get_things', $doc['paths']['/things']['get']['operationId']);
+    }
+
+    /**
+     * {method}_{path} is unique by construction — one operation per
+     * (method, path) pair — so a multi-method route needs no suffix.
+     */
+    public function testMethodPathStyleDistinguishesMultiMethodRoutes(): void
+    {
+        $doc = $this->buildDocument([
+            'things.upsert' => ['/things', ViewThingController::class, ['GET', 'POST']],
+        ], 'method_path');
+
+        self::assertSame('get_things', $doc['paths']['/things']['get']['operationId']);
+        self::assertSame('post_things', $doc['paths']['/things']['post']['operationId']);
     }
 }

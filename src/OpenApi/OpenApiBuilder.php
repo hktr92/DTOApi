@@ -17,7 +17,9 @@ use Symfony\Component\Routing\Route;
 use Symfony\Component\Routing\RouterInterface;
 
 use function preg_match_all;
+use function preg_replace;
 use function str_contains;
+use function trim;
 
 final readonly class OpenApiBuilder
 {
@@ -29,6 +31,7 @@ final readonly class OpenApiBuilder
         private string                  $title = 'API',
         private string                  $version = '0.1.0',
         private QueryParameterFactory   $queryParameters = new QueryParameterFactory(),
+        private string                  $operationIdStyle = 'route_name',
     )
     {
     }
@@ -68,13 +71,20 @@ final readonly class OpenApiBuilder
             $multiMethod = count($httpMethods) > 1;
             foreach ($httpMethods as $http) {
                 $http = strtolower($http);
-                // operationId reuses the (unique) route name. A route is unique
-                // within a RouteCollection, so this is collision-free by
-                // construction — unlike the short class name, which repeats
-                // across modules under one-route-one-controller. When a single
-                // route declares more than one HTTP method, the method is
-                // suffixed so the two operations under one path stay distinct.
-                $operationId = $multiMethod ? $routeName . '_' . $http : $routeName;
+                // operationId styles:
+                // - route_name (default): reuses the (unique) route name. A route
+                //   is unique within a RouteCollection, so this is collision-free
+                //   by construction — unlike the short class name, which repeats
+                //   across modules under one-route-one-controller. When a single
+                //   route declares more than one HTTP method, the method is
+                //   suffixed so the two operations under one path stay distinct.
+                // - method_path: `{method}_{path}`, the OpenAPI path with every
+                //   run of non-alphanumerics folded to `_` and trimmed. Unique by
+                //   construction (one operation per method+path pair) and safe to
+                //   use as an LLM tool name.
+                $operationId = $this->operationIdStyle === 'method_path'
+                    ? $http . '_' . trim((string) preg_replace('/[^a-zA-Z0-9]+/', '_', $path), '_')
+                    : ($multiMethod ? $routeName . '_' . $http : $routeName);
                 $operation = $this->operationObject($rc, $rm, $op, $route, $operationId, $components, $tags);
                 $paths[$path][$http] = $operation;
             }
