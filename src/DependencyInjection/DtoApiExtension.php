@@ -29,6 +29,7 @@ final class DtoApiExtension extends Extension
 
         $container->setParameter('liquidrazor_dto_api.normalizer_priority', (int) $config['normalizer_priority']);
         $container->setParameter('liquidrazor_dto_api.strict_types', (bool) $config['strict_types']);
+        $container->setParameter('liquidrazor_dto_api.operation_id', $config['operation_id']);
 
         // The config tree always yields an array (possibly empty): fall back when
         // nothing is configured, not only when the key is absent.

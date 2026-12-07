@@ -15,6 +15,7 @@ use LiquidRazor\DtoApiBundle\Lib\Streaming\SseStreamer;
 use LiquidRazor\DtoApiBundle\OpenApi\OpenApiBuilder;
 use LiquidRazor\DtoApiBundle\OpenApi\Schema\DtoSchemaFactory;
 use LiquidRazor\DtoApiBundle\OpenApi\Schema\DtoSchemaRegistry;
+use LiquidRazor\DtoApiBundle\OpenApi\Schema\QueryParameterFactory;
 use LiquidRazor\DtoApiBundle\OpenApi\TypeScript\TsTypeGenerator;
 use LiquidRazor\DtoApiBundle\Profiler\DtoApiCollector;
 use LiquidRazor\DtoApiBundle\Resolver\DtoApiRequestResolver;
@@ -79,9 +80,12 @@ return static function (ContainerConfigurator $config): void {
     $services->set(ResponseMappingResolver::class)
         ->arg('$globalDefaults', '%liquidrazor_dto_api.default_responses%');
 
+    $services->set(QueryParameterFactory::class);
+
     $services->set(OpenApiBuilder::class)
         ->arg('$title', 'LiquidRazor DTO API')
-        ->arg('$version', '0.1.0');
+        ->arg('$version', '0.1.0')
+        ->arg('$operationIdStyle', '%liquidrazor_dto_api.operation_id%');
 
     $services->set(OpenApiController::class)
         ->tag('controller.service_arguments')
