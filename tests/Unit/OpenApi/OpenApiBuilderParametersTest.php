@@ -10,6 +10,7 @@ use LiquidRazor\DtoApiBundle\OpenApi\Schema\DtoSchemaFactory;
 use LiquidRazor\DtoApiBundle\OpenApi\Schema\DtoSchemaRegistry;
 use LiquidRazor\DtoApiBundle\Tests\Fixtures\ListThingsController;
 use LiquidRazor\DtoApiBundle\Tests\Fixtures\MergeThingsQueryController;
+use LiquidRazor\DtoApiBundle\Tests\Fixtures\PagedThingsController;
 use LiquidRazor\DtoApiBundle\Tests\Fixtures\SearchThingsController;
 use LiquidRazor\DtoApiBundle\Tests\Fixtures\ThingVersionController;
 use LiquidRazor\DtoApiBundle\Tests\Fixtures\UpdateThingController;
@@ -59,6 +60,15 @@ final class OpenApiBuilderParametersTest extends TestCase
         $collection->add('search', new Route(
             '/search',
             ['_controller' => SearchThingsController::class],
+            [],
+            [],
+            '',
+            [],
+            ['GET'],
+        ));
+        $collection->add('paged', new Route(
+            '/paged',
+            ['_controller' => PagedThingsController::class],
             [],
             [],
             '',
@@ -232,6 +242,34 @@ final class OpenApiBuilderParametersTest extends TestCase
 
         // Defaulted int $limit would be optional; the attribute wins.
         self::assertTrue($byName['limit']['required']);
+    }
+
+    public function testOnlyPropertyBackedConstructorParametersAreDocumented(): void
+    {
+        $byName = $this->byName($this->parameters('/paged'));
+
+        self::assertCount(2, $byName);
+        self::assertArrayHasKey('page', $byName);
+        self::assertArrayHasKey('per_page', $byName);
+        // Constructor-only aliases are not query parameters.
+        self::assertArrayNotHasKey('limit', $byName);
+        self::assertArrayNotHasKey('offset', $byName);
+    }
+
+    public function testSerializedNameOnNonPromotedPropertySetsTheWireName(): void
+    {
+        $byName = $this->byName($this->parameters('/paged'));
+
+        self::assertArrayHasKey('per_page', $byName);
+        self::assertArrayNotHasKey('perPage', $byName);
+    }
+
+    public function testRangeOnNonPromotedPropertyBecomesSchemaKeywords(): void
+    {
+        $byName = $this->byName($this->parameters('/paged'));
+
+        self::assertSame(1, $byName['per_page']['schema']['minimum']);
+        self::assertSame(200, $byName['per_page']['schema']['maximum']);
     }
 
     public function testQueryParameterNamedLikeAPathPlaceholderIsDropped(): void
