@@ -30,10 +30,21 @@ final class DtoApiExtension extends Extension
         $container->setParameter('liquidrazor_dto_api.normalizer_priority', (int) $config['normalizer_priority']);
         $container->setParameter('liquidrazor_dto_api.strict_types', (bool) $config['strict_types']);
 
-        $defaults = $config['default_responses'] ?? [
+        // The config tree always yields an array (possibly empty): fall back when
+        // nothing is configured, not only when the key is absent.
+        $defaults = $config['default_responses'] ?: [
             422 => ['class' => ValidationErrorResponse::class],
             500 => ['class' => ErrorResponse::class],
         ];
+
+        // The two problem DTOs document RFC 9457 bodies; default to problem+json
+        // unless the user pinned a contentType.
+        foreach ($defaults as $status => $definition) {
+            if (($definition['contentType'] ?? null) === null
+                && in_array($definition['class'] ?? null, [ErrorResponse::class, ValidationErrorResponse::class], true)) {
+                $defaults[$status]['contentType'] = 'application/problem+json';
+            }
+        }
         $container->setParameter('liquidrazor_dto_api.default_responses', $defaults);
 
 
