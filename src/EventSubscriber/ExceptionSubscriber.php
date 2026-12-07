@@ -4,21 +4,28 @@ declare(strict_types=1);
 
 namespace LiquidRazor\DtoApiBundle\EventSubscriber;
 
+use LiquidRazor\DtoApiBundle\Lib\Attributes\DtoApi;
 use Psr\Log\LoggerInterface;
+use ReflectionClass;
+use Symfony\Component\ErrorHandler\Exception\FlattenException;
 use Symfony\Component\EventDispatcher\EventSubscriberInterface;
+use Symfony\Component\HttpFoundation\JsonResponse;
+use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpKernel\Event\ExceptionEvent;
+use Symfony\Component\HttpKernel\Exception\HttpException;
 use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
+use Symfony\Component\HttpKernel\Exception\UnprocessableEntityHttpException;
 use Symfony\Component\HttpKernel\KernelEvents;
-use Symfony\Component\Serializer\Exception\ExceptionInterface;
-use Symfony\Component\Serializer\SerializerInterface;
+use Symfony\Component\Serializer\Normalizer\NormalizerInterface;
+use Symfony\Component\Validator\Exception\ValidationFailedException;
 use Throwable;
 
 final readonly class ExceptionSubscriber implements EventSubscriberInterface
 {
     public function __construct(
         private LoggerInterface     $logger,
-        private SerializerInterface $serializer,
+        private NormalizerInterface $normalizer,
         private bool                $debug = false,
     ) {}
 
@@ -28,87 +35,116 @@ final readonly class ExceptionSubscriber implements EventSubscriberInterface
         return [ KernelEvents::EXCEPTION => ['onException', 50] ];
     }
 
-    /**
-     * @throws ExceptionInterface
-     */
     public function onException(ExceptionEvent $event): void
     {
-        $e   = $event->getThrowable();
         $req = $event->getRequest();
+        if (!$this->isDtoApiRequest($req)) {
+            return;
+        }
 
-        // 1) Decide status
-        $status = $this->resolveStatusCode($e);
+        $e          = $event->getThrowable();
+        $renderable = $this->withValidationPrevious($e);
+        $status     = $this->resolveStatusCode($renderable);
 
-        // 2) Log everything relevant
-        $meta = (array) $req->attributes->get('_dtoapi.meta', []);
-        $this->logger->error('Caught exception', [
-            'exception'  => $e::class,
-            'message'    => $e->getMessage(),
-            'file'       => $e->getFile() . ':' . $e->getLine(),
-            'code'       => $e->getCode(),
-            'status'     => $status,
-            'path'       => $req->getPathInfo(),
-            'operation'  => ($meta['tag'] ?? null) . ' ' . ($meta['summary'] ?? ($meta['controller'] ?? '') . '::' . ($meta['method'] ?? '')),
-        ]);
-
-        // 3) Try to find a matching response mapping on this operation
-        $mapping = $this->pickMappingForStatus($meta['responses'] ?? [], $status)
-            ?? $this->pickMappingForStatus($meta['responses'] ?? [], 500);
+        if ($status >= 500) {
+            $this->logger->critical('Uncaught exception on DtoApi route', [
+                'exception' => $e,
+                'method'    => $req->getMethod(),
+                'uri'       => $req->getRequestUri(),
+            ]);
+        }
 
         $req->attributes->set('_dtoapi.response_selected', [
             'status'      => $status,
-            'contentType' => $mapping['contentType'] ?? 'application/json',
-            'stream'      => (bool)($mapping['stream'] ?? false),
-            'class'       => $mapping['class'] ?? null,
+            'contentType' => 'application/problem+json',
+            'stream'      => false,
+            'class'       => null,
             'source'      => 'exception',
         ]);
 
-        // 4) Build an error payload (array) we can denormalize OR just serialize directly
-        $payload = $this->buildErrorPayload($e, $status, $req->getRequestUri());
+        $flat = FlattenException::createFromThrowable($renderable, $status);
 
-        // 5) If mapping has a DTO class, attempt to denormalize into it
-        $contentType = $mapping['contentType'] ?? 'application/json';
-        $format      = 'json'; // keep JSON for now
-        if (is_array($mapping) && !empty($mapping['class'])) {
-            try {
-                // Best effort: denormalize an array into the declared error DTO class
-                $dto = $this->serializer->denormalize($payload, $mapping['class'], $format);
-                $body = $this->serializer->serialize($dto, $format);
-                $event->setResponse(new Response($body, $status, ['Content-Type' => $contentType]));
-                return;
-            } catch (Throwable $runtimeException) {
-                // fall back to generic JSON below
-                $this->logger->warning('Failed to denormalize error payload into declared class', [
-                    'target' => $mapping['class'],
-                    'error'  => $runtimeException->getMessage(),
-                ]);
-            }
+        /** @var array<string,mixed> $data */
+        $data = $this->normalizer->normalize($flat, 'json', [
+            'exception' => $renderable,
+            'debug'     => $this->debug,
+        ]);
+
+        // When violations were rendered the shape is already Symfony's native
+        // validation problem (context keys would leak into it, so nothing is
+        // passed through). Otherwise fill the RFC 9457 fields ProblemNormalizer
+        // leaves generic: type/title default to an RFC 2616 link and
+        // "An error occurred", detail to the status text outside debug.
+        if (!isset($data['violations'])) {
+            $data['type'] = 'about:blank';
+            $data['title'] = $flat->getStatusText();
+            $data['detail'] = $e->getMessage() !== '' && ($status < 500 || $this->debug)
+                ? $e->getMessage()
+                : $flat->getStatusText();
         }
+        $data['instance'] = $req->getRequestUri();
 
-        // 6) Generic JSON fallback
-        $body = $this->serializer->serialize($payload, $format);
-        $event->setResponse(new Response($body, $status, ['Content-Type' => 'application/json']));
+        $headers = $flat->getHeaders();
+        $headers['Content-Type'] = 'application/problem+json';
+        $event->setResponse(new JsonResponse($data, $status, $headers));
     }
 
     /**
-     * @param array<int,array<string,mixed>> $responses
+     * Requests handled here are DtoApi routes: either hydration already ran and
+     * stamped `_dtoapi.meta`, or the resolved controller carries `#[DtoApi]`
+     * (covers exceptions thrown before kernel.controller, e.g. firewall denials).
      */
-    private function pickMappingForStatus(array $responses, int $want): ?array
+    private function isDtoApiRequest(Request $req): bool
     {
-        // exact match first
-        foreach ($responses as $r) {
-            if ((int) ($r['status'] ?? 0) === $want) {
-                return $r;
+        if ($req->attributes->has('_dtoapi.meta')) {
+            return true;
+        }
+
+        $controller = $req->attributes->get('_controller');
+        $class = match (true) {
+            is_string($controller) && str_contains($controller, '::') => explode('::', $controller, 2)[0],
+            is_string($controller) => $controller,
+            is_array($controller) => is_object($controller[0] ?? null) ? $controller[0]::class : ($controller[0] ?? null),
+            is_object($controller) => $controller::class,
+            default => null,
+        };
+
+        if (!is_string($class) || !class_exists($class)) {
+            return false;
+        }
+
+        return (new ReflectionClass($class))->getAttributes(DtoApi::class) !== [];
+    }
+
+    /**
+     * ProblemNormalizer renders `violations` only when the reported throwable is
+     * an HttpExceptionInterface whose direct previous is the ValidationFailedException.
+     * Re-wrap chains that hide it deeper: an outer HttpException keeps its status,
+     * message and headers; anything else becomes a 422.
+     */
+    private function withValidationPrevious(Throwable $e): Throwable
+    {
+        $validation = null;
+        for ($t = $e; $t !== null; $t = $t->getPrevious()) {
+            if ($t instanceof ValidationFailedException) {
+                $validation = $t;
+                break;
             }
         }
-        $wantHundreds = intdiv($want, 100);
-        foreach ($responses as $r) {
-            $st = (int) ($r['status'] ?? 0);
-            if ($st !== 0 && intdiv($st, 100) === $wantHundreds) {
-                return $r;
-            }
+
+        if ($validation === null) {
+            return $e;
         }
-        return null;
+
+        if (!$e instanceof HttpExceptionInterface) {
+            return new UnprocessableEntityHttpException('', $validation);
+        }
+
+        if ($e->getPrevious() === $validation) {
+            return $e;
+        }
+
+        return new HttpException($e->getStatusCode(), $e->getMessage(), $validation, $e->getHeaders(), $e->getCode());
     }
 
     /**
@@ -137,29 +173,5 @@ final readonly class ExceptionSubscriber implements EventSubscriberInterface
         }
 
         return 500;
-    }
-
-    private function buildErrorPayload(Throwable $e, int $status, string $uri): array
-    {
-        // Hide details for 5xx; show a message for 4xx (safe client error)
-        $isServer = $status >= 500;
-
-        // The exception class + code are a debugging aid only. Exposing them to
-        // clients in production leaks internal implementation detail, so the hint
-        // is gated behind kernel.debug. The `errors` key is always present (null
-        // when withheld) so the response shape stays stable across environments.
-        $exposeHint = $this->debug && !$isServer;
-
-        return [
-            'type'   => $isServer ? 'Internal server error' : ('https://httpstatuses.com/' . $status),
-            'message'  => $isServer ? 'Something went wrong' : ($e->getMessage() ?: 'Request error'),
-            'status' => $status,
-            'detail' => $isServer ? null : $e->getMessage(),
-            'instance' => $uri,
-            'errors' => $exposeHint ? [
-                'exception' => $e::class,
-                'code'      => $e->getCode(),
-            ] : null,
-        ];
     }
 }

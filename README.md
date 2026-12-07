@@ -17,7 +17,7 @@
 - **Validation bridge**: property metadata → Symfony constraints (no YAML/XML)
 - **Safe request hydration** via events (no fatals, no leaks)
 - **Response mapping** with global defaults (422/500)
-- **Error handling**: exceptions → mapped error DTOs
+- **Error handling**: exceptions on `#[DtoApi]` routes → RFC 9457 problem details (`application/problem+json`)
 - **Streaming helpers**: NDJSON (`application/x-ndjson`) and SSE (`text/event-stream`)
 - **OpenAPI 3.1/3.0.3** generator with Swagger UI + Redoc
 - **Profiler panel**: metadata, DTOs, violations, and the actual response used
@@ -76,6 +76,12 @@ liquidrazor_dto_api:
         class: LiquidRazor\DtoApiBundle\Response\ErrorResponse
         description: 'Server error'
 ```
+
+These two classes document the runtime error shape: every error on a `#[DtoApi]`
+route is rendered as an RFC 9457 problem (`application/problem+json`). When
+`default_responses` is left empty the bundle falls back to exactly these two
+entries, and entries using either class get `contentType:
+application/problem+json` automatically unless you pin one yourself.
 
 Edit the file and set up any custom response classes (and|or descriptions)
 
@@ -160,11 +166,32 @@ final class UserController
 
 ### 4. Error Handling
 
-All exceptions are logged
+Every exception thrown on a `#[DtoApi]` route is rendered as an RFC 9457 problem
+(`application/problem+json`) by the bundle's `ExceptionSubscriber`:
 
-Mapped to a declared `#[DtoApiResponse(status: …)]` if present
+```json
+{
+  "type": "about:blank",
+  "title": "Not Found",
+  "status": 404,
+  "detail": "Thing 7 not found",
+  "instance": "/things/7"
+}
+```
 
-Fallback: ErrorResponse (500 JSON)
+- Scope: requests stamped with `_dtoapi.meta`, or a resolved `#[DtoApi]`
+  controller (covers pre-controller exceptions like firewall denials). Every
+  other request is left untouched for Symfony to handle.
+- Validation failures render Symfony's native shape: `type:
+  https://symfony.com/errors/validation`, `title: Validation Failed`, plus
+  `violations: [{propertyPath, title, template, parameters, type?}]`. An invalid
+  request DTO is a 422; a malformed body is a 400 whose detail never leaks
+  serializer internals.
+- Headers carried by `HttpExceptionInterface` (`Allow`, `Retry-After`,
+  `WWW-Authenticate`, ...) are kept on the response.
+- Only 5xx is logged, at `critical` with the throwable under the `exception` key.
+- With `kernel.debug` on, `class` and `trace` are added and `detail` carries the
+  real exception message; production never exposes it for 5xx.
 
 ### 5. Streaming
 
